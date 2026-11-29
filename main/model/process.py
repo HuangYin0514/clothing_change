@@ -34,6 +34,8 @@ class FrequencyDecoupleModule(nn.Module):
             nn.Conv2d(1, 1, 1, 1, 0),
         )
 
+        self.gamma = nn.Parameter(torch.zeros(1))
+
     def forward(self, x):
         B, C, H, W = x.shape
 
@@ -54,7 +56,7 @@ class FrequencyDecoupleModule(nn.Module):
         x_pool_fft_new = torch.polar(x_pool_fft_amp_spa, x_pool_fft_pha)
         out_2 = torch.fft.irfft2(x_pool_fft_new, s=(H, W), dim=(-2, -1), norm="ortho")
 
-        return out_1 * out_2
+        return x + self.gamma * (out_1 * out_2)
 
 
 class DWT2D(nn.Module):
