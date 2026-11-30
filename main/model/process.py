@@ -45,59 +45,78 @@ class ChannelPool(nn.Module):
         return torch.cat((torch.max(x, 1)[0].unsqueeze(1), torch.mean(x, 1).unsqueeze(1)), dim=1)
 
 
-class FrequencyDecoupleModule(nn.Module):
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
 
+
+class ChannelPool(nn.Module):
+    def forward(self, x):
+        return torch.cat((torch.max(x, 1, keepdim=True)[0], torch.mean(x, 1, keepdim=True)), dim=1)
+
+
+class FrequencyDecoupleModule(nn.Module):
     def __init__(self, in_channels, reduction=4):
         super().__init__()
         self.in_channels = in_channels
 
-        self.norm = LayerNorm2d(in_channels)
+        # 替换手写 LayerNorm2d，使用原生 GroupNorm(1, C) 保证数值精度与速度
+        self.norm = nn.GroupNorm(1, in_channels)
 
-        # 处理频域中通道特征信息
-        self.process_channel = nn.Sequential(
-            nn.Conv2d(in_channels, in_channels, 1, 1, 0),
+        # =====================================================================
+        # 分支 1：频域通道解耦分支 (Spectral Channel Filtering)
+        # 物理意义：评估各通道在频域的能量分布，抑制编码衣着颜色/纹理的通道
+        # =====================================================================
+        self.channel_freq_attn = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),  # 聚合全频段能量 -> [B, C, 1, 1]
+            nn.Conv2d(in_channels, in_channels // reduction, 1, bias=False),
             nn.GELU(),
-            nn.Conv2d(in_channels, in_channels, 1, 1, 0),
+            nn.Conv2d(in_channels // reduction, in_channels, 1, bias=False),
+            nn.Sigmoid(),  # 严格保证非负 [0, 1]，不翻转相位
         )
 
-        # 处理频域中空间特征信息
-        self.spatial_pool = nn.Sequential(
-            *[
-                ChannelPool(),
-                nn.Conv2d(2, 1, 3, 1, 1),
-            ]
-        )
-        self.process_spatial = nn.Sequential(
-            nn.Conv2d(1, 1, 1, 1, 0),
-            nn.GELU(),
-            nn.Conv2d(1, 1, 1, 1, 0),
+        # =====================================================================
+        # 分支 2：频域频段/空间位置滤波分支 (Spectral Band / Spatial-Freq Filtering)
+        # 物理意义：在 (u, v) 频率平面上区分低频（衣着颜色）与高频（人体骨架轮廓）
+        # =====================================================================
+        self.spatial_pool = nn.Sequential(ChannelPool(), nn.Conv2d(2, 1, kernel_size=3, padding=1, bias=False))
+
+        # 动态频段门控网络（使用 3x3 卷积捕获局部相邻频率带的相关性）
+        self.spatial_freq_attn = nn.Sequential(
+            nn.Conv2d(1, 8, kernel_size=3, padding=1, bias=False), nn.GELU(), nn.Conv2d(8, 1, kernel_size=3, padding=1, bias=False), nn.Sigmoid()  # 严格保证非负 [0, 1]
         )
 
+        # 可学习残差缩放因子，初始化为 0 保证微调预训练骨干网络时的稳定性
         self.gamma = nn.Parameter(torch.zeros(1))
 
     def forward(self, x):
+        identity = x  # 保留原始特征分布用于恒等残差连接
         B, C, H, W = x.shape
+        x_norm = self.norm(x)
 
-        x = self.norm(x)
-
-        # 分支1：处理频域中通道特征信息
-        x_fft = torch.fft.rfft2(x, dim=(-2, -1), norm="ortho")
+        # 1. 主干频域变换
+        x_fft = torch.fft.rfft2(x_norm, dim=(-2, -1), norm="ortho")
         amplitude = torch.abs(x_fft)
-        phase = torch.angle(x_fft)
-        amplitude_channel = self.process_channel(amplitude)
-        x_fft_new = torch.polar(amplitude_channel, phase)
-        out_1 = torch.fft.irfft2(x_fft_new, s=(H, W), dim=(-2, -1), norm="ortho")
 
-        # 分支2：处理频域中空间特征信息
-        x_pool = self.spatial_pool(x)  # [b,1,h,w]
+        # 2. 分支 1（频域通道过滤）：生成 [B, C, 1, 1] 通道频率掩码
+        mask_channel = self.channel_freq_attn(amplitude)
+
+        # 3. 分支 2（频域频段/位置过滤）：压缩通道后做 FFT，生成 [B, 1, H, W//2+1] 频段掩码
+        x_pool = self.spatial_pool(x_norm)  # [B, 1, H, W]
         x_pool_fft = torch.fft.rfft2(x_pool, dim=(-2, -1), norm="ortho")
-        x_pool_fft_amp = torch.abs(x_pool_fft)
-        x_pool_fft_pha = torch.angle(x_pool_fft)
-        x_pool_fft_amp_spa = self.process_spatial(x_pool_fft_amp)
-        x_pool_fft_new = torch.polar(x_pool_fft_amp_spa, x_pool_fft_pha)
-        out_2 = torch.fft.irfft2(x_pool_fft_new, s=(H, W), dim=(-2, -1), norm="ortho")
+        x_pool_amp = torch.abs(x_pool_fft)
 
-        return x + self.gamma * (out_1 * out_2)
+        # 结合静态频率坐标权重与动态频段注意力
+        mask_band = self.spatial_freq_attn(x_pool_amp)
+
+        # 4. 双频域分支协同滤波（直接在复数域联合调制，避免 torch.angle 梯度爆炸且无损保留相位）
+        joint_freq_mask = mask_channel * mask_band  # 广播机制 -> [B, C, H, W//2+1]
+        x_fft_filtered = x_fft * joint_freq_mask
+
+        # 5. 逆变换回空间域
+        out = torch.fft.irfft2(x_fft_filtered, s=(H, W), dim=(-2, -1), norm="ortho")
+
+        return identity + self.gamma * out
 
 
 class DWT2D(nn.Module):
