@@ -183,30 +183,30 @@ class SpatialFrequencyLocalAlignment(nn.Module):
         return aligned_feat
 
 
-class SpectraltLoss(nn.Module):
-    def __init__(self):
-        super().__init__()
+# class SpectraltLoss(nn.Module):
+#     def __init__(self):
+#         super().__init__()
 
-    def forward(self, feat, pids):
-        """
-        feat: [B, C, H, W]
-        pids: [B] (行人ID)
-        """
-        fft_x = torch.fft.rfft2(feat, dim=(-2, -1), norm="ortho")
-        phase = torch.angle(fft_x)
+#     def forward(self, feat, pids):
+#         """
+#         feat: [B, C, H, W]
+#         pids: [B] (行人ID)
+#         """
+#         fft_x = torch.fft.rfft2(feat, dim=(-2, -1), norm="ortho")
+#         phase = torch.angle(fft_x)
 
-        B = phase.shape[0]
-        p_flat = phase.view(B, -1)
+#         B = phase.shape[0]
+#         p_flat = phase.view(B, -1)
 
-        # 构建 Pairwise 行人标签矩阵
-        pid_eq = pids.unsqueeze(1) == pids.unsqueeze(0)
+#         # 构建 Pairwise 行人标签矩阵
+#         pid_eq = pids.unsqueeze(1) == pids.unsqueeze(0)
 
-        # 1. 跨衣物相位相干性损失 (Phase Consistency Loss)
-        phase_sim = F.cosine_similarity(p_flat.unsqueeze(1), p_flat.unsqueeze(0), dim=2)
-        loss_phase = (1.0 - phase_sim)[pid_eq].mean()
+#         # 1. 跨衣物相位相干性损失 (Phase Consistency Loss)
+#         phase_sim = F.cosine_similarity(p_flat.unsqueeze(1), p_flat.unsqueeze(0), dim=2)
+#         loss_phase = (1.0 - phase_sim)[pid_eq].mean()
 
-        total_spectral_loss = loss_phase
-        return total_spectral_loss
+#         total_spectral_loss = loss_phase
+#         return total_spectral_loss
 
 
 if __name__ == "__main__":
@@ -215,10 +215,10 @@ if __name__ == "__main__":
     outputs = model(inputs)
     print(outputs.shape)  # 输出特征图形状
 
-    # inputs = torch.randn(2, 2048, 16, 8)  # 模拟输入特征图
-    # model = SpatialFrequencyLocalAlignment(in_channels=2048)
-    # outputs = model(inputs)
-    # print(outputs.shape)  # 输出特征图形状
+    inputs = torch.randn(2, 2048, 16, 8)  # 模拟输入特征图
+    model = SpatialFrequencyLocalAlignment(in_channels=2048)
+    outputs = model(inputs)
+    print(outputs.shape)  # 输出特征图形状
 
     # inputs = torch.randn(2, 2048, 16, 8)  # 模拟输入特征图
     # pids = torch.tensor([0, 1])  # 模拟行人ID
