@@ -32,8 +32,8 @@ class Backbone_R50(nn.Module):
         self.fdm_1 = FrequencyDecoupleModule(512, reduction=4)
         self.fdm_2 = FrequencyDecoupleModule(1024, reduction=4)
 
-        self.sfla_1 = SpatialFrequencyLocalAlignment(512, reduction=4)
-        self.sfla_2 = SpatialFrequencyLocalAlignment(1024, reduction=4)
+        self.sfla_1 = SpatialFrequencyLocalAlignment(512)
+        self.sfla_2 = SpatialFrequencyLocalAlignment(1024)
 
     def forward(self, img):
         out = self.layer0(img)
