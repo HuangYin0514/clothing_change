@@ -3,7 +3,7 @@ import torch.nn as nn
 
 from .layer import BN_Neck, GeneralizedMeanPoolingP, Linear_Classifier
 from .net import resnet50, resnet50_ibn_a
-from .process import FrequencyDecoupleModule, SpatialFrequencyLocalAlignment
+from .process import FrequencyDecoupleModule, SpatialFrequencyFusionModule
 
 
 # Backbone_R50 ------------------------------
@@ -32,8 +32,8 @@ class Backbone_R50(nn.Module):
         self.fdm_1 = FrequencyDecoupleModule(512, reduction=4)
         self.fdm_2 = FrequencyDecoupleModule(1024, reduction=4)
 
-        self.sfla_1 = SpatialFrequencyLocalAlignment(512)
-        self.sfla_2 = SpatialFrequencyLocalAlignment(1024)
+        self.sfla_1 = SpatialFrequencyFusionModule(512)
+        self.sfla_2 = SpatialFrequencyFusionModule(1024)
 
     def forward(self, img):
         out = self.layer0(img)
