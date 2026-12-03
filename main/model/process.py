@@ -165,9 +165,9 @@ class SpatialFrequencyFusionModule(nn.Module):
         self.norm_f = nn.GroupNorm(1, channels)
 
         # 空间域 -> 频域 交叉注意力投影
-        self.q_s = nn.Conv2d(channels, self.inner_dim, kernel_size=1, bias=False)
-        self.kv_f = nn.Conv2d(channels, self.inner_dim * 2, kernel_size=1, bias=False)
-        self.proj_s = nn.Conv2d(self.inner_dim, channels, kernel_size=1, bias=False)
+        # self.q_s = nn.Conv2d(channels, self.inner_dim, kernel_size=1, bias=False)
+        # self.kv_f = nn.Conv2d(channels, self.inner_dim * 2, kernel_size=1, bias=False)
+        # self.proj_s = nn.Conv2d(self.inner_dim, channels, kernel_size=1, bias=False)
 
         # 频域 -> 空间域 交叉注意力投影
         self.q_f = nn.Conv2d(channels, self.inner_dim, kernel_size=1, bias=False)
@@ -178,15 +178,15 @@ class SpatialFrequencyFusionModule(nn.Module):
         self.sr_ratio = sr_ratio
         if sr_ratio > 1:
             self.sr_s = nn.Conv2d(channels, channels, kernel_size=sr_ratio, stride=sr_ratio, groups=channels, bias=False)
-            self.sr_f = nn.Conv2d(channels, channels, kernel_size=sr_ratio, stride=sr_ratio, groups=channels, bias=False)
+            # self.sr_f = nn.Conv2d(channels, channels, kernel_size=sr_ratio, stride=sr_ratio, groups=channels, bias=False)
 
         # 像素级自适应门控网络（生成 [0, 1] 置信度权重，动态平衡空频贡献）
-        self.pixel_gate = nn.Sequential(
-            nn.Conv2d(channels * 2, channels // reduction, kernel_size=3, padding=1, bias=False),
-            nn.GELU(),
-            nn.Conv2d(channels // reduction, channels, kernel_size=1, bias=False),
-            nn.Sigmoid(),
-        )
+        # self.pixel_gate = nn.Sequential(
+        #     nn.Conv2d(channels * 2, channels // reduction, kernel_size=3, padding=1, bias=False),
+        #     nn.GELU(),
+        #     nn.Conv2d(channels // reduction, channels, kernel_size=1, bias=False),
+        #     nn.Sigmoid(),
+        # )
 
         # 输出平滑精炼层
         self.out_conv = nn.Sequential(
