@@ -241,7 +241,7 @@ class SpatialFrequencyFusionModule(nn.Module):
 
         # f_fused + self.out_conv(f_fused)
 
-        return f_f_refined
+        return f_f_refined + self.out_conv(f_f_refined)
 
 
 if __name__ == "__main__":
