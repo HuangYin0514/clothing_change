@@ -228,18 +228,20 @@ class SpatialFrequencyFusionModule(nn.Module):
 
         # 1. 双向跨域交互
         # 频域结构作为 K, V，修正空间域中的衣着偏置
-        delta_s = self._cross_attention(s_norm, f_norm, self.q_s, self.kv_f, self.proj_s, sr_layer=self.sr_f if self.sr_ratio > 1 else None)
-        f_s_refined = f_spa + delta_s
+        # delta_s = self._cross_attention(s_norm, f_norm, self.q_s, self.kv_f, self.proj_s, sr_layer=self.sr_f if self.sr_ratio > 1 else None)
+        # f_s_refined = f_spa + delta_s
 
         # 空间语义作为 K, V，锚定频域高频边缘的身体部位归属
         delta_f = self._cross_attention(f_norm, s_norm, self.q_f, self.kv_s, self.proj_f, sr_layer=self.sr_s if self.sr_ratio > 1 else None)
         f_f_refined = f_freq + delta_f
 
         # 2. 像素级自适应门控融合（在衣服区域倾向 f_f_refined，在头部/关节倾向 f_s_refined）
-        gate = self.pixel_gate(torch.cat([f_s_refined, f_f_refined], dim=1))
-        f_fused = gate * f_s_refined + (1.0 - gate) * f_f_refined
+        # gate = self.pixel_gate(torch.cat([f_s_refined, f_f_refined], dim=1))
+        # f_fused = gate * f_s_refined + (1.0 - gate) * f_f_refined
 
-        return f_fused + self.out_conv(f_fused)
+        # f_fused + self.out_conv(f_fused)
+
+        return f_f_refined
 
 
 if __name__ == "__main__":
