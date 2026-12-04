@@ -138,110 +138,86 @@ class DWT2D(nn.Module):
         return LL, LH, HL, HH
 
 
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-
-
 class SpatialFrequencyFusionModule(nn.Module):
     """
-    双向空频交叉注意力与像素级自适应门控融合模块 (BCDGA)
+    基于正交投影去冗余与频率引导仿射调制的空频融合模块 (SG-ODM)
+    复杂度为线性 O(HW)，适合嵌入 ResNet/ViT 的所有深浅层级
     输入:
-        f_spa: 空间域分支特征 [B, C, H, W]
+        f_spa: 空间域特征 [B, C, H, W]
         f_freq: 频域过滤后重构的特征 [B, C, H, W]
     输出:
-        f_fused: 融合后的衣着无关身份特征 [B, C, H, W]
+        f_out: 融合后的衣着无关身份特征 [B, C, H, W]
     """
 
-    def __init__(self, channels, reduction=4, num_heads=4, sr_ratio=2):
+    def __init__(self, channels, reduction=4, eps=1e-6):
         super().__init__()
         self.channels = channels
-        self.num_heads = num_heads
-        self.head_dim = (channels // reduction) // num_heads
-        self.inner_dim = self.head_dim * num_heads
-        self.scale = self.head_dim**-0.5
+        self.eps = eps
 
         self.norm_s = nn.GroupNorm(1, channels)
         self.norm_f = nn.GroupNorm(1, channels)
 
-        # 空间域 -> 频域 交叉注意力投影
-        # self.q_s = nn.Conv2d(channels, self.inner_dim, kernel_size=1, bias=False)
-        # self.kv_f = nn.Conv2d(channels, self.inner_dim * 2, kernel_size=1, bias=False)
-        # self.proj_s = nn.Conv2d(self.inner_dim, channels, kernel_size=1, bias=False)
+        # 1. 频率结构引导的空间仿射调制生成器 (生成 gamma 和 beta)
+        # 物理意义：用纯净的频域轮廓先验动态校准空间特征响应
+        self.film_generator = nn.Sequential(
+            nn.Conv2d(channels, channels // reduction, kernel_size=3, padding=1, bias=False),
+            nn.GELU(),
+            nn.Conv2d(channels // reduction, channels * 2, kernel_size=1, bias=False),
+        )
 
-        # 频域 -> 空间域 交叉注意力投影
-        self.q_f = nn.Conv2d(channels, self.inner_dim, kernel_size=1, bias=False)
-        self.kv_s = nn.Conv2d(channels, self.inner_dim * 2, kernel_size=1, bias=False)
-        self.proj_f = nn.Conv2d(self.inner_dim, channels, kernel_size=1, bias=False)
+        # 2. 多尺度局部-全局几何协同精炼 (捕获局部五官与全局体型比例)
+        mid_channels = channels // 2
+        self.branch_local = nn.Sequential(
+            nn.Conv2d(channels * 2, mid_channels, kernel_size=1, bias=False),
+            nn.BatchNorm2d(mid_channels),
+            nn.GELU(),
+            nn.Conv2d(mid_channels, mid_channels, kernel_size=3, padding=1, groups=mid_channels, bias=False),
+        )
+        self.branch_global = nn.Sequential(
+            nn.Conv2d(channels * 2, mid_channels, kernel_size=1, bias=False),
+            nn.BatchNorm2d(mid_channels),
+            nn.GELU(),
+            nn.Conv2d(mid_channels, mid_channels, kernel_size=3, padding=3, dilation=3, groups=mid_channels, bias=False),
+        )
 
-        # 空间降采样层（降低 K, V 序列长度，大幅节省显存并提取区域级上下文）
-        self.sr_ratio = sr_ratio
-        if sr_ratio > 1:
-            self.sr_s = nn.Conv2d(channels, channels, kernel_size=sr_ratio, stride=sr_ratio, groups=channels, bias=False)
-            # self.sr_f = nn.Conv2d(channels, channels, kernel_size=sr_ratio, stride=sr_ratio, groups=channels, bias=False)
-
-        # 像素级自适应门控网络（生成 [0, 1] 置信度权重，动态平衡空频贡献）
-        # self.pixel_gate = nn.Sequential(
-        #     nn.Conv2d(channels * 2, channels // reduction, kernel_size=3, padding=1, bias=False),
-        #     nn.GELU(),
-        #     nn.Conv2d(channels // reduction, channels, kernel_size=1, bias=False),
-        #     nn.Sigmoid(),
-        # )
-
-        # 输出平滑精炼层
-        # self.out_conv = nn.Sequential(
-        #     nn.Conv2d(channels, channels, kernel_size=3, padding=1, groups=channels, bias=False),
-        #     nn.BatchNorm2d(channels),
-        #     nn.GELU(),
-        #     nn.Conv2d(channels, channels, kernel_size=1, bias=False),
-        # )
-
-    def _cross_attention(self, q_feat, kv_feat, q_proj, kv_proj, out_proj, sr_layer=None):
-        B, C, H, W = q_feat.shape
-        N_q = H * W
-
-        # 生成 Query: [B, heads, N_q, head_dim]
-        q = q_proj(q_feat).reshape(B, self.num_heads, self.head_dim, N_q).transpose(-2, -1)
-
-        # 对 KV 进行空间降采样以提取区域上下文并降低复杂度
-        if sr_layer is not None and H >= self.sr_ratio and W >= self.sr_ratio:
-            kv_feat = sr_layer(kv_feat)
-        _, _, H_kv, W_kv = kv_feat.shape
-        N_kv = H_kv * W_kv
-
-        # 生成 Key, Value: [B, heads, N_kv, head_dim]
-        kv = kv_proj(kv_feat).reshape(B, 2, self.num_heads, self.head_dim, N_kv)
-        k = kv[:, 0].transpose(-2, -1)
-        v = kv[:, 1].transpose(-2, -1)
-
-        # Scaled Dot-Product Cross-Attention
-        attn = (q @ k.transpose(-2, -1)) * self.scale
-        attn = attn.softmax(dim=-1)
-
-        # 聚合特征并还原为 2D 特征图 [B, C, H, W]
-        out = (attn @ v).transpose(-2, -1).reshape(B, self.inner_dim, H, W)
-        return out_proj(out)
+        # 3. 通道重标定与残差输出
+        self.fusion_proj = nn.Sequential(nn.Conv2d(channels, channels, kernel_size=1, bias=False), nn.BatchNorm2d(channels))
+        self.alpha = nn.Parameter(torch.zeros(1))
 
     def forward(self, f_spa, f_freq):
+        B, C, H, W = f_spa.shape
         s_norm = self.norm_s(f_spa)
         f_norm = self.norm_f(f_freq)
 
-        # 1. 双向跨域交互
-        # 频域结构作为 K, V，修正空间域中的衣着偏置
-        # delta_s = self._cross_attention(s_norm, f_norm, self.q_s, self.kv_f, self.proj_s, sr_layer=self.sr_f if self.sr_ratio > 1 else None)
-        # f_s_refined = f_spa + delta_s
+        # -----------------------------------------------------------------
+        # Step 1: 通道级正交投影去冗余 (Orthogonal Projection)
+        # 剥离空间特征中与频域重叠的成分，仅保留空间域独有的互补语义
+        # -----------------------------------------------------------------
+        # 沿通道维度计算内积与范数平方 -> [B, 1, H, W]
+        dot_product = torch.sum(s_norm * f_norm, dim=1, keepdim=True)
+        freq_norm_sq = torch.sum(f_norm * f_norm, dim=1, keepdim=True) + self.eps
+        proj = (dot_product / freq_norm_sq) * f_norm
+        s_orth = s_norm - proj  # 严格正交于 f_norm 的空间互补特征
 
-        # 空间语义作为 K, V，锚定频域高频边缘的身体部位归属
-        delta_f = self._cross_attention(f_norm, s_norm, self.q_f, self.kv_s, self.proj_f, sr_layer=self.sr_s if self.sr_ratio > 1 else None)
-        f_f_refined = f_freq + delta_f
+        # -----------------------------------------------------------------
+        # Step 2: 频域结构引导的仿射调制 (Spectral-Guided FiLM)
+        # -----------------------------------------------------------------
+        film_params = self.film_generator(f_norm)
+        gamma, beta = torch.chunk(film_params, 2, dim=1)
+        # 使用 tanh 约束调制幅度在 (-1, 1) 之间，防止训练初期数值爆炸
+        s_modulated = (1.0 + torch.tanh(gamma)) * s_orth + beta
 
-        # 2. 像素级自适应门控融合（在衣服区域倾向 f_f_refined，在头部/关节倾向 f_s_refined）
-        # gate = self.pixel_gate(torch.cat([f_s_refined, f_f_refined], dim=1))
-        # f_fused = gate * f_s_refined + (1.0 - gate) * f_f_refined
+        # -----------------------------------------------------------------
+        # Step 3: 多尺度局部-全局几何协同融合
+        # -----------------------------------------------------------------
+        joint_feat = torch.cat([s_modulated, f_norm], dim=1)  # [B, 2C, H, W]
+        feat_local = self.branch_local(joint_feat)
+        feat_global = self.branch_global(joint_feat)
 
-        # f_fused + self.out_conv(f_fused)
+        out = self.fusion_proj(torch.cat([feat_local, feat_global], dim=1))
 
-        return f_f_refined
+        # 保留原始空间与频域基础信号，叠加自适应调制增量
+        return f_spa + f_freq + self.alpha * out
 
 
 if __name__ == "__main__":
