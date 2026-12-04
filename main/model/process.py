@@ -189,12 +189,12 @@ class SpatialFrequencyFusionModule(nn.Module):
         # )
 
         # 输出平滑精炼层
-        self.out_conv = nn.Sequential(
-            nn.Conv2d(channels, channels, kernel_size=3, padding=1, groups=channels, bias=False),
-            nn.BatchNorm2d(channels),
-            nn.GELU(),
-            nn.Conv2d(channels, channels, kernel_size=1, bias=False),
-        )
+        # self.out_conv = nn.Sequential(
+        #     nn.Conv2d(channels, channels, kernel_size=3, padding=1, groups=channels, bias=False),
+        #     nn.BatchNorm2d(channels),
+        #     nn.GELU(),
+        #     nn.Conv2d(channels, channels, kernel_size=1, bias=False),
+        # )
 
     def _cross_attention(self, q_feat, kv_feat, q_proj, kv_proj, out_proj, sr_layer=None):
         B, C, H, W = q_feat.shape
@@ -241,7 +241,7 @@ class SpatialFrequencyFusionModule(nn.Module):
 
         # f_fused + self.out_conv(f_fused)
 
-        return f_f_refined + self.out_conv(f_f_refined)
+        return f_f_refined
 
 
 if __name__ == "__main__":
