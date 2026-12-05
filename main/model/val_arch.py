@@ -1,124 +1,74 @@
-import math
-
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
+from einops import rearrange
 
 
-class MultiSpectralDCTLayer(nn.Module):
-    """
-    Generate dct filters
+class CrossAttentionFusion(nn.Module):
+    def __init__(self, dim, heads=8, dim_head=64):
+        super().__init__()
+        inner_dim = dim_head * heads
+        self.heads = heads
+        self.scale = dim_head**-0.5
+        self.attend = nn.Softmax(dim=-1)
 
-    Reference:
-    Zequn Qin, Pengyi Zhang, Fei Wu, Xi Li,
-    "FcaNet: Frequency Channel Attention Networks." *ICCV*, 2021
-    """
+        # 双分支各自的层归一化
+        self.norm1 = nn.LayerNorm(dim)
+        self.norm2 = nn.LayerNorm(dim)
 
-    def __init__(self, height, width, channel, frenum):
-        super(MultiSpectralDCTLayer, self).__init__()
+        # 分别为x1、x2生成 Q、K、V 三组投影
+        self.to_qkv1 = nn.Linear(dim, inner_dim * 3, bias=False)
+        self.to_qkv2 = nn.Linear(dim, inner_dim * 3, bias=False)
 
-        assert channel % height == 0
+        # 拼接两路注意力结果后，投影回原始通道维度
+        self.to_out = nn.Linear(inner_dim * 2, dim, bias=False)
 
-        # fixed DCT init
-        self.register_buffer("weight", self.get_dct_filter(height, width, channel, frenum))
+    def forward(self, x1, x2):
+        B, C, H, W = x1.shape
+        # 展平空间维度，转换为 Transformer 标准的 (B, N, C) 格式
+        x1_flat = x1.view(B, C, H * W).permute(0, 2, 1)
+        x2_flat = x2.view(B, C, H * W).permute(0, 2, 1)
 
-        # num_freq, h, w
+        # 层归一化
+        x1_norm = self.norm1(x1_flat)
+        x2_norm = self.norm2(x2_flat)
 
-    def forward(self, x):
-        assert len(x.shape) == 4, "x must been 4 dimensions, but got " + str(len(x.shape))
+        # 分别生成两路的 Q、K、V，并拆分多头
+        qkv1 = self.to_qkv1(x1_norm).chunk(3, dim=-1)
+        q1, k1, v1 = map(lambda t: rearrange(t, "b n (h d) -> b h n d", h=self.heads), qkv1)
 
-        a = x * self.weight
-        return a
+        qkv2 = self.to_qkv2(x2_norm).chunk(3, dim=-1)
+        q2, k2, v2 = map(lambda t: rearrange(t, "b n (h d) -> b h n d", h=self.heads), qkv2)
 
-    def build_filter(self, pos, freq, POS):
-        result = math.cos(math.pi * freq * (pos + 0.5) / POS) / math.sqrt(POS)
-        if freq == 0:
-            return result
-        else:
-            return result * math.sqrt(2)
+        # 方向1：q1(x1的查询) 与 k2、v2(x2的键值) 计算交叉注意力
+        dots1 = torch.matmul(q1, k2.transpose(-1, -2)) * self.scale
+        attn1 = self.attend(dots1)
+        out1 = torch.matmul(attn1, v2)
 
-    def get_dct_filter(self, tile_size_x, tile_size_y, channel, frenum):
-        dct_filter = torch.zeros(channel, tile_size_x, tile_size_y)
+        # 方向2：q2(x2的查询) 与 k1、v1(x1的键值) 计算交叉注意力
+        dots2 = torch.matmul(q2, k1.transpose(-1, -2)) * self.scale
+        attn2 = self.attend(dots2)
+        out2 = torch.matmul(attn2, v1)
 
-        c_part = channel // (frenum * frenum)
+        # 合并多头，恢复为 (B, N, inner_dim)
+        out1 = rearrange(out1, "b h n d -> b n (h d)")
+        out2 = rearrange(out2, "b h n d -> b n (h d)")
 
-        for i in range(frenum):
-            for j in range(frenum):
-                for t_x in range(tile_size_x):
-                    for t_y in range(tile_size_y):
-                        dct_filter[(i * c_part * frenum + j * c_part) : (i * c_part * frenum + (j + 1) * c_part), t_x, t_y] = self.build_filter(
-                            t_x, i, tile_size_x
-                        ) * self.build_filter(t_y, j, tile_size_y)
+        # 拼接双路特征并投影回原始维度
+        out = torch.cat([out1, out2], dim=-1)
+        out = self.to_out(out)
 
-        return dct_filter
-
-
-class LFCC(nn.Module):
-    """learnable frequency component convolutional layer"""
-
-    def __init__(self, in_channels, kernel_size, stride=1, pad_type="reflect", group=2, **kwargs):
-        super(LFCC, self).__init__()
-
-        self.stride = stride
-        self.kernel_size = kernel_size
-        self.group = group
-
-        self.conv = nn.Conv2d(in_channels, group * kernel_size * kernel_size, kernel_size=kernel_size, stride=1, bias=False)
-        self.bn = nn.BatchNorm2d(group * kernel_size * kernel_size)
-        self.softmax = nn.Softmax(dim=1)
-        nn.init.kaiming_normal_(self.conv.weight, mode="fan_out", nonlinearity="relu")
-
-    def forward(self, y):
-        sigma = self.conv(y)
-        sigma = self.bn(sigma)
-        sigma = self.softmax(sigma)
-        n, c, h, w = sigma.shape
-
-        sigma = sigma.reshape(n, 1, c, h * w)
-
-        n, c, h, w = y.shape
-        y = F.unfold(y, kernel_size=self.kernel_size).reshape((n, c, self.kernel_size * self.kernel_size, h * w))
-
-        n, c1, p, q = y.shape
-        y = y.permute(1, 0, 2, 3).reshape(self.group, c1 // self.group, n, p, q).permute(2, 0, 1, 3, 4)
-
-        n, c2, p, q = sigma.shape
-        sigma = sigma.permute(2, 0, 1, 3).reshape((p // (self.kernel_size * self.kernel_size), self.kernel_size * self.kernel_size, n, c2, q)).permute(2, 0, 3, 1, 4)
-
-        y = torch.sum(y * sigma, dim=3).reshape(n, c1, h, w)
-        return y
-
-
-class LFE(torch.nn.Module):
-    """learnable frequency encoder"""
-
-    def __init__(self, channel, dct_h, dct_w, frenum=8):
-        super(LFE, self).__init__()
-        self.dct_h = dct_h
-        self.dct_w = dct_w
-        self.frenum = frenum
-        self.dct_layer = MultiSpectralDCTLayer(self.dct_h, self.dct_w, channel, frenum)
-        self.adv = LFCC(in_channels=channel, kernel_size=1, stride=1, group=frenum**2)
-
-    def forward(self, x):
-        n, c, h, w = x.shape
-        size = x.size()[2:]
-        x_pooled = x
-
-        # reconstruct the feature map
-        x_pooled = torch.nn.functional.adaptive_avg_pool2d(x, (self.dct_h, self.dct_w))
-
-        per = self.dct_layer(x_pooled)
-        dct = torch.sum(per, dim=[2, 3])  # B C
-
-        dct = dct.view(n, c, 1, 1)
-
-        ad_dct = self.adv(dct)
-        return ad_dct
+        # 恢复为原始特征图格式 (B, C, H, W)
+        out = out.permute(0, 2, 1).view(B, C, H, W)
+        return out
 
 
 if __name__ == "__main__":
-    inps = torch.randn(2, 64, 32, 32)
-    model = LFE(64, 8, 8, frenum=8)
-    out = model(inps)
-    print(out.shape)
+    # 测试：双输入特征图，形状均为 (B, C, H, W)
+    x1 = torch.randn(4, 64, 14, 14)
+    x2 = torch.randn(4, 64, 14, 14)
+
+    fusion_module = CrossAttentionFusion(dim=64, heads=12, dim_head=64)
+    fused_out = fusion_module(x1, x2)
+
+    print(f"融合后特征形状: {fused_out.shape}")
+    # 输出: 融合后特征形状: torch.Size([4, 64, 14, 14])
