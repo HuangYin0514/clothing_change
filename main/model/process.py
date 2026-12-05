@@ -150,7 +150,7 @@ class SpatialFrequencyFusionModule(nn.Module):
         f_out: 融合后的衣着无关身份特征 [B, C, H, W]
     """
 
-    def __init__(self, in_channels, heads=8, dim_head=64):
+    def __init__(self, in_channels, heads=8, dim_head=32):
         super().__init__()
         inner_dim = dim_head * heads
         self.heads = heads
