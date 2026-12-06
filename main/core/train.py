@@ -3,9 +3,12 @@ import util
 from tqdm import tqdm
 
 
-def train(config, reid_net, train_loader, criterion, optimizer, scheduler, device, epoch, logger, accelerator, *args, **kwargs):
+def train(config, reid_net, train_loader, criterion, optimizer, scheduler, clothe_base, device, epoch, logger, accelerator, *args, **kwargs):
     scheduler.step(epoch)
+
     reid_net.train()
+    clothe_base.clothe_classifier.train()
+
     meter = util.MultiItemAverageMeter()
     for epoch, data in enumerate(tqdm(train_loader)):
         img, pid, camid, clotheid = data
@@ -27,20 +30,28 @@ def train(config, reid_net, train_loader, criterion, optimizer, scheduler, devic
             meter.update({"global_tri_loss": global_tri_loss.item()})
             total_loss += global_tri_loss
 
-            # Hierarchical
-            res2_featmap = reid_net.module.l2_pool(outputs["res2_featmap"]).view(B, -1)
-            res2_bn_feat = reid_net.module.l2_bn_neck(res2_featmap)
-            res2_cls_score = reid_net.module.l2_classifier(res2_bn_feat)
-            res2_id_loss = criterion.ce_ls(res2_cls_score, pid)
-            meter.update({"res2_id_loss": res2_id_loss.item()})
-            total_loss += res2_id_loss
+            # ------------- 衣服分类器 -----------------------
+            clothe_cls_score = clothe_base.clothe_classifier(outputs["res4_featmap"].detach())
+            clothe_loss = clothe_base.criterion_ce(clothe_cls_score, clotheid)
+            meter.update({"clothe_loss": clothe_loss.item()})
+            clothe_base.optimizer.zero_grad()
+            clothe_loss.backward()
+            clothe_base.optimizer.step()
 
-            res3_featmap = reid_net.module.l3_pool(outputs["res3_featmap"]).view(B, -1)
-            res3_bn_feat = reid_net.module.l3_bn_neck(res3_featmap)
-            res3_cls_score = reid_net.module.l3_classifier(res3_bn_feat)
-            res3_id_loss = criterion.ce_ls(res3_cls_score, pid)
-            meter.update({"res3_id_loss": res3_id_loss.item()})
-            total_loss += res3_id_loss
+            # # Hierarchical
+            # res2_featmap = reid_net.module.l2_pool(outputs["res2_featmap"]).view(B, -1)
+            # res2_bn_feat = reid_net.module.l2_bn_neck(res2_featmap)
+            # res2_cls_score = reid_net.module.l2_classifier(res2_bn_feat)
+            # res2_id_loss = criterion.ce_ls(res2_cls_score, pid)
+            # meter.update({"res2_id_loss": res2_id_loss.item()})
+            # total_loss += res2_id_loss
+
+            # res3_featmap = reid_net.module.l3_pool(outputs["res3_featmap"]).view(B, -1)
+            # res3_bn_feat = reid_net.module.l3_bn_neck(res3_featmap)
+            # res3_cls_score = reid_net.module.l3_classifier(res3_bn_feat)
+            # res3_id_loss = criterion.ce_ls(res3_cls_score, pid)
+            # meter.update({"res3_id_loss": res3_id_loss.item()})
+            # total_loss += res3_id_loss
 
             # 频域损失
             # spectral_res2_loss = reid_net.module.sl(outputs["res2_featmap"], pid)

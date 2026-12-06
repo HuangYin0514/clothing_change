@@ -8,6 +8,7 @@ import torch
 import torch.nn as nn
 import util
 from accelerate import Accelerator
+from build_clothe_base import Build_Clothe_BASE
 from build_criterion import Build_Criterion
 from build_optimizer import Build_Optimizer
 from build_scheduler import Build_Scheduler
@@ -41,6 +42,9 @@ def run(config, logger, device, accelerator, *args, **kwargs):
     reid_net = ReID_Net(config, dataset.num_train_pids)
     total_params, train_params = util.get_model_param_info(reid_net)
     logger.info(f"Model: {type(reid_net).__name__}, " f"Total params: {total_params/1e6:.2f} M, " f"Trainable params: {train_params/1e6:.2f} M")
+
+    clothe_base = Build_Clothe_BASE(config, dataset.num_train_clothes, dataset.pid2clothes, device)
+
     if torch.cuda.device_count() > 1:
         logger.info("Accelerator is used!")
     else:
@@ -66,9 +70,9 @@ def run(config, logger, device, accelerator, *args, **kwargs):
     # Training & Evaluation
     logger.info("Start Training...")
     best_epoch, best_mAP, best_rank1 = 0, 0, 0
-    reid_net, optimizer, train_loader = accelerator.prepare(reid_net, optimizer, train_loader)
+    reid_net, optimizer, train_loader, clothe_base = accelerator.prepare(reid_net, optimizer, train_loader, clothe_base)
     for epoch in range(0, config.OPTIMIZER.TOTAL_TRAIN_EPOCH):
-        meter = train(config, reid_net, train_loader, criterion, optimizer, scheduler, device, epoch, logger, accelerator)
+        meter = train(config, reid_net, train_loader, criterion, optimizer, scheduler, clothe_base, device, epoch, logger, accelerator)
         logger.wandb(
             {
                 "Epoch": epoch,
