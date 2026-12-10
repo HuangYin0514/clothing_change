@@ -3,6 +3,7 @@ import torch.nn as nn
 
 from .layer import BN_Neck, GeneralizedMeanPoolingP, Linear_Classifier
 from .net import resnet50, resnet50_ibn_a
+from .process import HiLo_FM
 
 # from .process import FrequencyDecoupleModule, SpatialFrequencyFusionModule
 
@@ -35,6 +36,7 @@ class Backbone_R50(nn.Module):
 
         # self.sfla_1 = SpatialFrequencyFusionModule(in_channels=512)
         # self.sfla_2 = SpatialFrequencyFusionModule(in_channels=1024)
+        self.hilo_fm_l3 = HiLo_FM([*(1024, 24, 12)], ratio=0.2)  # 假设输入特征图的形状为 (B, C, H, W)
 
     def forward(self, img):
         out = self.layer0(img)
@@ -63,6 +65,7 @@ class Backbone_R50(nn.Module):
         # l3_out = out
         # out = self.fdm_2(out)
         # out = self.sfla_2(l3_out, out)
+        out = self.hilo_fm_l3(out)
         res3_featmap = out
 
         out = self.layer4[0](out)
