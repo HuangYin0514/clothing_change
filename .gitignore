@@ -18,6 +18,7 @@
 *backup/
 *results/
 *running/
+*img/
 
 # Log
 *wandb/
