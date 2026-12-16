@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 # 外部配置（保留原有项目配置）
-from config_plot import *
+from analysis.experiment.config_plot import *
 from matplotlib.ticker import MultipleLocator
 
 # ===================== 全局常量 =====================
