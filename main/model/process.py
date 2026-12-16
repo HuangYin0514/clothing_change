@@ -154,15 +154,15 @@ class MultiBandFFTBlock(nn.Module):
 if __name__ == "__main__":
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = MultiBandFFTBlock(
-        channels=2048,
+        channels=1024,
         band_ratios=[(0.0, 0.25), (0.25, 0.6), (0.6, 1.0)],
         init_band_weights=[1.2, 1.0, 0.6],
         use_learnable_weights=True,
         residual=True,
     )
 
-    # 模拟 Backbone 输出的特征图 (batch=4, channels=2048, height=24, width=12)
-    dummy_feat_map = torch.randn(4, 2048, 24, 12, device=device)
+    # 模拟 Backbone 输出的特征图 (batch=4, channels=1024, height=24, width=12)
+    dummy_feat_map = torch.randn(4, 1024, 24, 12, device=device)
     emb = model(dummy_feat_map)
 
     print("Embedding shape:", emb.shape)

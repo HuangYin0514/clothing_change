@@ -52,10 +52,6 @@ class Backbone_R50(nn.Module):
         out = self.layer2[1](out)
         out = self.layer2[2](out)
         out = self.layer2[3](out)
-        # l2_out = out
-        # out = self.fdm_1(out)
-        # out = self.sfla_1(l2_out, out)
-        out = self.fft_block_l3(out)
         res2_featmap = out
 
         out = self.layer3[0](out)
@@ -64,10 +60,7 @@ class Backbone_R50(nn.Module):
         out = self.layer3[3](out)
         out = self.layer3[4](out)
         out = self.layer3[5](out)
-        # l3_out = out
-        # out = self.fdm_2(out)
-        # out = self.sfla_2(l3_out, out)
-        # out = self.hilo_fm_l3(out)
+        out = self.fft_block_l3(out)  # fft feature enhancement
         res3_featmap = out
 
         out = self.layer4[0](out)
