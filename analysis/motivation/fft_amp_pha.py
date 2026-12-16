@@ -42,18 +42,13 @@ def main() -> None:
     fft_complex = fft_fn(img_tensor)
     amplitude = fft_complex.abs()
     phase = torch.angle(fft_complex)
-
     img_recon = ifft_fn(torch.polar(amplitude, phase)).real
 
     # 对数压缩 + 分位数拉伸 + 伽马提亮，突出中高频纹理
     amp_log = torch.log1p(amplitude)
     scale = torch.quantile(amp_log.flatten(), 0.99).clamp_min(1e-12)
-    amp_vis = ((amp_log / scale).clamp(0.0, 1.0)) ** 0.6
+    amp_vis = (amp_log / scale).clamp(0.0, 1.0)
     phase_vis = ((phase + torch.pi) / (2 * torch.pi)).clamp(0.0, 1.0)
-
-    print(f"img_tensor: min={img_tensor.min().item():.4f}, max={img_tensor.max().item():.4f}")
-    print(f"amplitude : min={amplitude.min().item():.4f}, max={amplitude.max().item():.4f}")
-    print(f"amp_vis   : min={amp_vis.min().item():.4f}, max={amp_vis.max().item():.4f}")
 
     # 原图、振幅、相位和重建图绘制在同一画布
     fig, axes = plt.subplots(1, 4, figsize=(16, 5))

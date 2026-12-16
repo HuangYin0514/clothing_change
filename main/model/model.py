@@ -3,7 +3,7 @@ import torch.nn as nn
 
 from .layer import BN_Neck, GeneralizedMeanPoolingP, Linear_Classifier
 from .net import resnet50, resnet50_ibn_a
-from .process import HiLo_FM
+from .process import MultiBandFFTBlock
 
 # from .process import FrequencyDecoupleModule, SpatialFrequencyFusionModule
 
@@ -31,14 +31,13 @@ class Backbone_R50(nn.Module):
         self.layer3 = resnet.layer3  # 6 blocks / 1024, 24, 12
         self.layer4 = resnet.layer4  # 3 blocks / 2048, 24, 12
 
-        # self.fdm_1 = FrequencyDecoupleModule(in_channels=512)
-        # self.fdm_2 = FrequencyDecoupleModule(in_channels=1024)
-
-        # self.sfla_1 = SpatialFrequencyFusionModule(in_channels=512)
-        # self.sfla_2 = SpatialFrequencyFusionModule(in_channels=1024)
-
-        self.hilo_fm_l2 = HiLo_FM([*(512, 48, 24)], ratio=0.2)  # 假设输入特征图的形状为 (B, C, H, W)
-        # self.hilo_fm_l3 = HiLo_FM([*(1024, 24, 12)], ratio=0.2)  # 假设输入特征图的形状为 (B, C, H, W)
+        self.fft_block_l3 = MultiBandFFTBlock(
+            channels=1024,
+            band_ratios=[(0.0, 0.25), (0.25, 0.6), (0.6, 1.0)],
+            init_band_weights=[1.2, 1.0, 0.6],
+            use_learnable_weights=True,
+            residual=True,
+        )
 
     def forward(self, img):
         out = self.layer0(img)
@@ -56,7 +55,7 @@ class Backbone_R50(nn.Module):
         # l2_out = out
         # out = self.fdm_1(out)
         # out = self.sfla_1(l2_out, out)
-        out = self.hilo_fm_l2(out)
+        out = self.fft_block_l3(out)
         res2_featmap = out
 
         out = self.layer3[0](out)
