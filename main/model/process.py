@@ -87,6 +87,7 @@ class MultiFrequencyExpertNetwork(nn.Module):
         return masks
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        identity = x
         # x: [B, C, H, W]
         expert_outs = [expert(x) for expert in self.experts]  # list of [B, C', H, W]
         stacked_experts = torch.stack(expert_outs, dim=1)  # [B, n, C', H, W]
@@ -97,7 +98,7 @@ class MultiFrequencyExpertNetwork(nn.Module):
         fused_freq = (stacked_experts * gate_weights_expanded).sum(dim=1)  # [B, C', H, W]
         v = self.v_proj(x)
         out = self.out_proj(fused_freq * v)
-        return out
+        return identity + out
 
 
 if __name__ == "__main__":
