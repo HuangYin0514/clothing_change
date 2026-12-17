@@ -35,14 +35,12 @@ def main() -> None:
     img_tensor = transform(img).to(device)
 
     # 完整二维 FFT + 双维度中心移位
-    fft_fn = lambda x: torch.fft.fftshift(torch.fft.fft2(x, dim=(-2, -1), norm="ortho"), dim=(-2, -1))
-    ifft_fn = lambda x: torch.fft.ifft2(torch.fft.ifftshift(x, dim=(-2, -1)), dim=(-2, -1), norm="ortho")
 
     # FFT 正变换与逆变换重建
-    fft_complex = fft_fn(img_tensor)
+    fft_complex = torch.fft.fftshift(torch.fft.fft2(img_tensor, dim=(-2, -1), norm="ortho"), dim=(-2, -1))
     amplitude = fft_complex.abs()
     phase = torch.angle(fft_complex)
-    img_recon = ifft_fn(torch.polar(amplitude, phase)).real
+    img_recon = torch.fft.ifft2(torch.fft.ifftshift(torch.polar(amplitude, phase), dim=(-2, -1)), dim=(-2, -1), norm="ortho").real
 
     # 对数压缩 + 分位数拉伸 + 伽马提亮，突出中高频纹理
     amp_log = torch.log1p(amplitude)

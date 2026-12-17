@@ -114,43 +114,6 @@ class MultiBandFFTBlock(nn.Module):
         return enhanced
 
 
-# class CCReIDFrequencyHead(nn.Module):
-#     """
-#     结合多频带 FFT 与全局池化/嵌入层的 CC-ReID 特征头示例。
-#     可接在 ResNet50 / OSNet / ViT 空间特征输出之后。
-#     """
-
-#     def __init__(self, in_channels: int = 2048, feat_dim: int = 512, num_classes: int = 150):
-#         super().__init__()
-#         self.fft_block = MultiBandFFTBlock(
-#             channels=in_channels,
-#             band_ratios=[(0.0, 0.25), (0.25, 0.6), (0.6, 1.0)],
-#             init_band_weights=[1.2, 1.0, 0.6],
-#             use_learnable_weights=True,
-#             residual=True,
-#         )
-#         self.gap = nn.AdaptiveAvgPool2d(1)
-#         self.bottleneck = nn.Sequential(
-#             nn.Linear(in_channels, feat_dim, bias=False),
-#             nn.BatchNorm1d(feat_dim),
-#         )
-#         self.classifier = nn.Linear(feat_dim, num_classes, bias=False)
-
-#     def forward(self, feat_map: torch.Tensor):
-#         """
-#         feat_map: (B, C, H, W)
-#         返回:
-#             emb: 用于检索余弦相似度匹配的归一化特征 (B, feat_dim)
-#             logits: 用于交叉熵训练的分类预测 (B, num_classes)
-#         """
-#         freq_feat = self.fft_block(feat_map)
-#         pooled = self.gap(freq_feat).flatten(1)  # (B, C)
-#         emb = self.bottleneck(pooled)
-#         emb_norm = F.normalize(emb, p=2, dim=1)
-#         logits = self.classifier(emb)
-#         return emb_norm, logits
-
-
 if __name__ == "__main__":
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = MultiBandFFTBlock(
