@@ -32,9 +32,7 @@ def main() -> None:
     # 读入图像 -> [C, H, W]，归一化到 [0, 1]
     img = Image.open(image_path).convert("RGB")
     transform = T.ToTensor()
-    img_tensor = transform(img).to(device)
-
-    # 完整二维 FFT + 双维度中心移位
+    img_tensor = transform(img).to(device)  # C, H, W
 
     # FFT 正变换与逆变换重建
     fft_complex = torch.fft.fftshift(torch.fft.fft2(img_tensor, dim=(-2, -1), norm="ortho"), dim=(-2, -1))
