@@ -3,9 +3,7 @@ import torch.nn as nn
 
 from .layer import BN_Neck, GeneralizedMeanPoolingP, Linear_Classifier
 from .net import resnet50, resnet50_ibn_a
-from .process import MultiBandFFTBlock
-
-# from .process import FrequencyDecoupleModule, SpatialFrequencyFusionModule
+from .process import MultiFrequencyExpertNetwork
 
 
 # Backbone_R50 ------------------------------
@@ -31,13 +29,7 @@ class Backbone_R50(nn.Module):
         self.layer3 = resnet.layer3  # 6 blocks / 1024, 24, 12
         self.layer4 = resnet.layer4  # 3 blocks / 2048, 24, 12
 
-        self.fft_block_l3 = MultiBandFFTBlock(
-            channels=1024,
-            band_ratios=[(0.0, 0.25), (0.25, 0.6), (0.6, 1.0)],
-            init_band_weights=[1.2, 1.0, 0.6],
-            use_learnable_weights=True,
-            residual=True,
-        )
+        self.fft_block_l3 = MultiFrequencyExpertNetwork(1024, ref_hw=(24, 12), num_experts=4, proj_channels=64)
 
     def forward(self, img):
         out = self.layer0(img)

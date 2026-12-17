@@ -6,125 +6,103 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-class MultiBandFFTBlock(nn.Module):
-    """
-    面向换衣行人重识别（CC-ReID）的多频带 2D FFT 特征分解与融合模块。
-    输入: x -> (B, C, H, W)
-    输出: out -> (B, C, H, W)
-    """
+class FrequencyBandExpert(nn.Module):
+    """单个频带专家：投影到 Q/K -> 2D FFT -> 仅对 K 施加频带掩码 -> 频域逐元素交互 -> IFFT + BN"""
 
-    def __init__(
-        self,
-        channels: int,
-        band_ratios: List[Tuple[float, float]] = None,
-        init_band_weights: List[float] = None,
-        use_learnable_weights: bool = True,
-        residual: bool = True,
-    ):
+    def __init__(self, in_channels: int, proj_channels: int, band_mask: torch.Tensor):
         super().__init__()
-        if band_ratios is None:
-            # 默认划分 3 个频带：(低频结构, 中频过渡, 高频纹理/边缘)
-            band_ratios = [(0.0, 0.25), (0.25, 0.6), (0.6, 1.0)]
-
-        if init_band_weights is None:
-            # 换衣场景下适当偏向低/中频结构信息，抑制部分高频衣物纹理
-            init_band_weights = [1.2, 1.0, 0.6]
-            if len(init_band_weights) != len(band_ratios):
-                init_band_weights = [1.0] * len(band_ratios)
-
-        self.channels = channels
-        self.band_ratios = band_ratios
-        self.use_learnable_weights = use_learnable_weights
-        self.residual = residual
-
-        num_bands = len(band_ratios)
-        if use_learnable_weights:
-            # 每个频带、每个通道可学习缩放权重
-            w_init = torch.tensor(init_band_weights, dtype=torch.float32).view(num_bands, 1, 1)
-            self.band_weights = nn.Parameter(w_init.repeat(1, channels, 1))
-        else:
-            self.register_buffer(
-                "band_weights",
-                torch.tensor(init_band_weights, dtype=torch.float32).view(num_bands, 1, 1).repeat(1, channels, 1),
-            )
-
-        # 频带融合后的通道校准与平滑卷积
-        self.proj = nn.Sequential(
-            nn.Conv2d(channels, channels, kernel_size=1, bias=False),
-            nn.BatchNorm2d(channels),
-            nn.SiLU(inplace=True),
-        )
-        self.gamma = nn.Parameter(torch.zeros(1, channels, 1, 1))
-
-    @staticmethod
-    def _build_band_masks(h: int, w: int, band_ratios: List[Tuple[float, float]], device: torch.device, dtype: torch.dtype) -> torch.Tensor:
-        """
-        构造归一化的中心径向频带掩码，形状为 (num_bands, 1, H, W)。
-        """
-        y = torch.linspace(-1.0, 1.0, steps=h, device=device, dtype=torch.float32)
-        x = torch.linspace(-1.0, 1.0, steps=w, device=device, dtype=torch.float32)
-        yy, xx = torch.meshgrid(y, x, indexing="ij")
-
-        # 归一化半径，角落最大距离为 sqrt(2)
-        radius = torch.sqrt(xx**2 + yy**2) / math.sqrt(2.0)
-
-        masks = []
-        for r_low, r_high in band_ratios:
-            if r_low <= 0.0:
-                mask = (radius <= r_high).to(torch.float32)
-            elif r_high >= 1.0:
-                mask = (radius > r_low).to(torch.float32)
-            else:
-                mask = ((radius > r_low) & (radius <= r_high)).to(torch.float32)
-            masks.append(mask.to(dtype).unsqueeze(0))
-
-        return torch.stack(masks, dim=0)  # (num_bands, 1, H, W)
+        self.q_proj = nn.Conv2d(in_channels, proj_channels, kernel_size=1, bias=False)
+        self.k_proj = nn.Conv2d(in_channels, proj_channels, kernel_size=1, bias=False)
+        self.bn = nn.BatchNorm2d(proj_channels)
+        self.register_buffer("band_mask", band_mask)  # [1, 1, H, W]
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """
-        x: (B, C, H, W)
-        """
-        b, c, h, w = x.shape
-        orig_dtype = x.dtype
+        # x: [B, C, H, W]
+        q = self.q_proj(x)
+        k = self.k_proj(x)
 
-        # FFT 在 float32 下计算更稳定
-        x_fp32 = x.to(torch.float32)
+        q_f = torch.fft.fftshift(torch.fft.fft2(q, dim=(-2, -1)), dim=(-2, -1))
+        k_f = torch.fft.fftshift(torch.fft.fft2(k, dim=(-2, -1)), dim=(-2, -1))
 
-        # 1. 2D FFT 并移频至中心: (B, C, H, W) complex64
-        freq = torch.fft.fft2(x_fp32, dim=(-2, -1), norm="ortho")
-        freq_shifted = torch.fft.fftshift(freq, dim=(-2, -1))
+        # 若输入分辨率与预设掩码不同，则动态插值对齐
+        mask = self.band_mask
+        if mask.shape[-2:] != x.shape[-2:]:
+            mask = F.interpolate(mask, size=x.shape[-2:], mode="nearest")
 
-        # 2. 生成多频带掩码: (num_bands, 1, H, W)
-        masks = self._build_band_masks(h, w, self.band_ratios, x.device, torch.float32)
+        # 仅对 K_F 掩码，Q_F 保留全频谱内容作为锚点
+        k_fb = k_f * mask
+        inter_f = q_f * k_fb
+        inter_spatial = torch.fft.ifft2(torch.fft.ifftshift(inter_f, dim=(-2, -1)), dim=(-2, -1)).real
+        return self.bn(inter_spatial)
 
-        # 3. 逐频带提取并逆变换回空间域
-        fused_spatial = torch.zeros_like(x_fp32)
-        for idx in range(len(self.band_ratios)):
-            band_freq = freq_shifted * masks[idx]
-            band_freq_unshift = torch.fft.ifftshift(band_freq, dim=(-2, -1))
-            band_spatial = torch.fft.ifft2(band_freq_unshift, dim=(-2, -1), norm="ortho").real
 
-            weight = self.band_weights[idx].view(1, c, 1, 1)
-            fused_spatial = fused_spatial + band_spatial * weight
+class MultiFrequencyExpertNetwork(nn.Module):
+    """
+    多频专家网络：使用八度频带划分构造 n=4 个专家，通过无归一化/无 Top-K 的 Sigmoid 门控融合，
+    再调制空域特征。
+    """
 
-        # 4. 空间特征校准与残差注入
-        enhanced = self.proj(fused_spatial.to(orig_dtype))
-        if self.residual:
-            return x + self.gamma.to(orig_dtype) * enhanced
-        return enhanced
+    def __init__(self, in_channels: int, ref_hw=(48, 24), num_experts: int = 4, proj_channels: int = 64):
+        super().__init__()
+        self.num_experts = num_experts
+        self.proj_channels = proj_channels
+
+        # 八度阈值: {0, 1/2^(n-1), ..., 1/4, 1/2, 1}，当 n=4 时为 [0, 1/8, 1/4, 1/2, 1]
+        thresholds = [0.0] + [1.0 / (2**i) for i in range(num_experts - 1, -1, -1)]
+        masks = self._build_octave_masks(ref_hw[0], ref_hw[1], thresholds)
+
+        self.experts = nn.ModuleList([FrequencyBandExpert(in_channels, proj_channels, masks[i]) for i in range(num_experts)])
+
+        # 门控网络：输出维度 [B, num_experts, 1, 1]，使用 sigmoid 保留多频带互补性
+        self.gate_conv = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),
+            nn.Conv2d(in_channels, num_experts, kernel_size=1, bias=True),
+        )
+
+        self.v_proj = nn.Conv2d(in_channels, proj_channels, kernel_size=1, bias=False)
+        self.out_proj = nn.Conv2d(proj_channels, in_channels, kernel_size=1, bias=False)
+
+    @staticmethod
+    def _build_octave_masks(h: int, w: int, thresholds: list) -> list:
+        # 中心坐标偏移归一化到 [0, 1]（最大半径方向分量）
+        u = torch.arange(h, dtype=torch.float32)
+        v = torch.arange(w, dtype=torch.float32)
+        norm_u = torch.abs(u - h / 2.0) / max(h / 2.0, 1e-6)  # [H]
+        norm_v = torch.abs(v - w / 2.0) / max(w / 2.0, 1e-6)  # [W]
+        grid_u, grid_v = torch.meshgrid(norm_u, norm_v, indexing="ij")
+        freq_coord = torch.maximum(grid_u, grid_v)  # [H, W], 范围约 [0, 1]
+
+        masks = []
+        num_bands = len(thresholds) - 1
+        for b in range(num_bands):
+            low_t, high_t = thresholds[b], thresholds[b + 1]
+            if b == 0:
+                m = (freq_coord <= high_t).float()
+            else:
+                m = ((freq_coord > low_t) & (freq_coord <= high_t)).float()
+            # 兜底防止极端小尺寸下掩码全 0
+            if m.sum() == 0:
+                m = torch.ones_like(freq_coord)
+            masks.append(m.unsqueeze(0).unsqueeze(0))  # [1, 1, H, W]
+        return masks
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # x: [B, C, H, W]
+        expert_outs = [expert(x) for expert in self.experts]  # list of [B, C', H, W]
+        stacked_experts = torch.stack(expert_outs, dim=1)  # [B, n, C', H, W]
+
+        gate_weights = torch.sigmoid(self.gate_conv(x))  # [B, n, 1, 1]
+        gate_weights_expanded = gate_weights.unsqueeze(2)  # [B, n, 1, 1, 1]
+
+        fused_freq = (stacked_experts * gate_weights_expanded).sum(dim=1)  # [B, C', H, W]
+        v = self.v_proj(x)
+        out = self.out_proj(fused_freq * v)
+        return out
 
 
 if __name__ == "__main__":
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = MultiBandFFTBlock(
-        channels=1024,
-        band_ratios=[(0.0, 0.25), (0.25, 0.6), (0.6, 1.0)],
-        init_band_weights=[1.2, 1.0, 0.6],
-        use_learnable_weights=True,
-        residual=True,
-    )
-
-    # 模拟 Backbone 输出的特征图 (batch=4, channels=1024, height=24, width=12)
+    model = MultiFrequencyExpertNetwork(1024, ref_hw=(24, 12), num_experts=4, proj_channels=64)
     dummy_feat_map = torch.randn(4, 1024, 24, 12, device=device)
     emb = model(dummy_feat_map)
 
