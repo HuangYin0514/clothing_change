@@ -31,8 +31,10 @@ class FrequencyBandExpert(nn.Module):
 
         # 仅对 K_F 掩码，Q_F 保留全频谱内容作为锚点
         k_fb = k_f * mask
+
         inter_f = q_f * k_fb
         inter_spatial = torch.fft.ifft2(torch.fft.ifftshift(inter_f, dim=(-2, -1)), dim=(-2, -1)).real
+
         return self.bn(inter_spatial)
 
 
@@ -59,7 +61,6 @@ class MultiFrequencyExpertNetwork(nn.Module):
             nn.Conv2d(in_channels, num_experts, kernel_size=1, bias=True),
         )
 
-        self.v_proj = nn.Conv2d(in_channels, proj_channels, kernel_size=1, bias=False)
         self.out_proj = nn.Conv2d(proj_channels, in_channels, kernel_size=1, bias=False)
 
     @staticmethod
@@ -90,14 +91,15 @@ class MultiFrequencyExpertNetwork(nn.Module):
         identity = x
         # x: [B, C, H, W]
         expert_outs = [expert(x) for expert in self.experts]  # list of [B, C', H, W]
-        stacked_experts = torch.stack(expert_outs, dim=1)  # [B, n, C', H, W]
+        stacked_experts = torch.stack(expert_outs, dim=1)  # [B, n(专家数量), C', H, W]
 
         gate_weights = torch.sigmoid(self.gate_conv(x))  # [B, n, 1, 1]
         gate_weights_expanded = gate_weights.unsqueeze(2)  # [B, n, 1, 1, 1]
 
         fused_freq = (stacked_experts * gate_weights_expanded).sum(dim=1)  # [B, C', H, W]
-        v = self.v_proj(x)
-        out = self.out_proj(fused_freq * v)
+
+        out = self.out_proj(fused_freq)
+
         return identity + out
 
 
